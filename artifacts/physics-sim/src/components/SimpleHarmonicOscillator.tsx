@@ -7,12 +7,30 @@ interface OscillatorParams {
   springConstant: number;
 }
 
+interface ReleaseState {
+  x: number;
+  t: number;
+}
+
 export default function SimpleHarmonicOscillator() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animFrameRef = useRef<number>(0);
   const startTimeRef = useRef<number | null>(null);
   const pausedAtRef = useRef<number>(0);
   const isRunningRef = useRef<boolean>(true);
+
+  // Physics start state: oscillation is x(t) = release.x * cos(ω * (t - release.t))
+  const releaseRef = useRef<ReleaseState>({ x: 120, t: 0 });
+
+  // Drag state
+  const isDraggingRef = useRef<boolean>(false);
+  const dragXRef = useRef<number>(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Ball geometry in CSS pixels — updated each frame for hit testing
+  const ballCenterRef = useRef<{ cx: number; cy: number; r: number }>({ cx: 0, cy: 0, r: 22 });
+  const equilibriumXRef = useRef<number>(0);
+  const topSectionHRef = useRef<number>(0);
 
   const [isRunning, setIsRunning] = useState(true);
   const [params, setParams] = useState<OscillatorParams>({
@@ -24,15 +42,43 @@ export default function SimpleHarmonicOscillator() {
   const [time, setTime] = useState(0);
   const [position, setPosition] = useState(0);
   const [velocity, setVelocity] = useState(0);
+  const [cursor, setCursor] = useState<"default" | "grab" | "grabbing">("default");
 
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
-  const drawFrame = useCallback((ctx: CanvasRenderingContext2D, W: number, H: number, elapsed: number) => {
+  // Get CSS-pixel coords from a mouse/touch event relative to canvas
+  function canvasPos(canvas: HTMLCanvasElement, clientX: number, clientY: number) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  function getElapsed(ts: number): number {
+    if (startTimeRef.current === null) return pausedAtRef.current;
+    return pausedAtRef.current + (ts - startTimeRef.current) / 1000;
+  }
+
+  const drawFrame = useCallback((
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    elapsed: number,
+    overrideX?: number
+  ) => {
     const { amplitude, frequency } = paramsRef.current;
     const omega = 2 * Math.PI * frequency;
-    const x = amplitude * Math.cos(omega * elapsed);
-    const v = -amplitude * omega * Math.sin(omega * elapsed);
+
+    let x: number;
+    let v: number;
+    if (overrideX !== undefined) {
+      x = overrideX;
+      v = 0;
+    } else {
+      const rel = releaseRef.current;
+      const dt = elapsed - rel.t;
+      x = rel.x * Math.cos(omega * dt);
+      v = -rel.x * omega * Math.sin(omega * dt);
+    }
 
     setTime(elapsed);
     setPosition(x);
@@ -42,6 +88,8 @@ export default function SimpleHarmonicOscillator() {
 
     const topSection = H * 0.62;
     const graphSection = H - topSection;
+
+    topSectionHRef.current = topSection;
 
     drawOscillator(ctx, W, topSection, x, amplitude, omega, elapsed);
     drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega);
@@ -70,18 +118,21 @@ export default function SimpleHarmonicOscillator() {
     function draw(ts: number) {
       if (!canvas || !ctx) return;
 
-      if (!isRunningRef.current) {
-        animFrameRef.current = requestAnimationFrame(draw);
-        return;
+      if (startTimeRef.current === null && isRunningRef.current) {
+        startTimeRef.current = ts;
       }
 
-      if (startTimeRef.current === null) startTimeRef.current = ts;
-      const elapsed = pausedAtRef.current + (ts - startTimeRef.current) / 1000;
-
+      const elapsed = getElapsed(ts);
       const W = canvas.width / dpr;
       const H = canvas.height / dpr;
 
-      drawFrame(ctx, W, H, elapsed);
+      if (isDraggingRef.current) {
+        drawFrame(ctx, W, H, elapsed, dragXRef.current);
+      } else {
+        if (isRunningRef.current) {
+          drawFrame(ctx, W, H, elapsed);
+        }
+      }
 
       animFrameRef.current = requestAnimationFrame(draw);
     }
@@ -94,18 +145,118 @@ export default function SimpleHarmonicOscillator() {
     };
   }, [drawFrame]);
 
+  // Mouse / touch event handlers
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    function hitTest(clientX: number, clientY: number): boolean {
+      const { x, y } = canvasPos(canvas!, clientX, clientY);
+      const { cx, cy, r } = ballCenterRef.current;
+      return Math.hypot(x - cx, y - cy) <= r + 6; // +6px tolerance
+    }
+
+    function startDrag(clientX: number) {
+      isDraggingRef.current = true;
+      setIsDragging(true);
+      setCursor("grabbing");
+      const { x } = canvasPos(canvas!, clientX, 0);
+      const eq = equilibriumXRef.current;
+      const { amplitude } = paramsRef.current;
+      dragXRef.current = Math.max(-amplitude, Math.min(amplitude, x - eq));
+    }
+
+    function moveDrag(clientX: number) {
+      if (!isDraggingRef.current) return;
+      const { x } = canvasPos(canvas!, clientX, 0);
+      const eq = equilibriumXRef.current;
+      const { amplitude } = paramsRef.current;
+      dragXRef.current = Math.max(-amplitude, Math.min(amplitude, x - eq));
+    }
+
+    function endDrag(ts?: number) {
+      if (!isDraggingRef.current) return;
+      isDraggingRef.current = false;
+      setIsDragging(false);
+      setCursor("default");
+
+      // Compute current elapsed time
+      const now = ts ?? performance.now();
+      const elapsed =
+        startTimeRef.current !== null
+          ? pausedAtRef.current + (now - startTimeRef.current) / 1000
+          : pausedAtRef.current;
+
+      // Reset release state so oscillation starts from drag position
+      releaseRef.current = { x: dragXRef.current, t: elapsed };
+    }
+
+    function onMouseDown(e: MouseEvent) {
+      if (!hitTest(e.clientX, e.clientY)) return;
+      e.preventDefault();
+      startDrag(e.clientX);
+    }
+
+    function onMouseMove(e: MouseEvent) {
+      if (isDraggingRef.current) {
+        moveDrag(e.clientX);
+      } else {
+        // Update cursor on hover
+        setCursor(hitTest(e.clientX, e.clientY) ? "grab" : "default");
+      }
+    }
+
+    function onMouseUp(e: MouseEvent) {
+      endDrag(performance.now());
+    }
+
+    function onTouchStart(e: TouchEvent) {
+      const t = e.touches[0];
+      if (!hitTest(t.clientX, t.clientY)) return;
+      e.preventDefault();
+      startDrag(t.clientX);
+    }
+
+    function onTouchMove(e: TouchEvent) {
+      if (!isDraggingRef.current) return;
+      e.preventDefault();
+      moveDrag(e.touches[0].clientX);
+    }
+
+    function onTouchEnd() {
+      endDrag(performance.now());
+    }
+
+    canvas.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    canvas.addEventListener("touchstart", onTouchStart, { passive: false });
+    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvas.addEventListener("touchend", onTouchEnd);
+
+    return () => {
+      canvas.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      canvas.removeEventListener("touchstart", onTouchStart);
+      canvas.removeEventListener("touchmove", onTouchMove);
+      canvas.removeEventListener("touchend", onTouchEnd);
+    };
+  }, []);
+
   function togglePlayPause() {
     if (isRunningRef.current) {
       isRunningRef.current = false;
       setIsRunning(false);
+      const now = performance.now();
       if (startTimeRef.current !== null) {
-        pausedAtRef.current = pausedAtRef.current + (performance.now() - startTimeRef.current) / 1000;
+        pausedAtRef.current = pausedAtRef.current + (now - startTimeRef.current) / 1000;
       }
       startTimeRef.current = null;
     } else {
       isRunningRef.current = true;
       setIsRunning(true);
-      startTimeRef.current = null;
+      startTimeRef.current = null; // will be set on next frame
     }
   }
 
@@ -125,9 +276,14 @@ export default function SimpleHarmonicOscillator() {
     const springY = H * 0.45;
     const massRadius = 22;
 
+    // Store geometry for hit testing (CSS pixels = canvas coords here since we apply dpr transform)
+    equilibriumXRef.current = equilibriumX;
+    ballCenterRef.current = { cx: massX, cy: springY, r: massRadius };
+
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, W, H);
 
+    // Equilibrium dashed line
     ctx.save();
     ctx.strokeStyle = "#999999";
     ctx.lineWidth = 1;
@@ -139,6 +295,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.setLineDash([]);
     ctx.restore();
 
+    // Wall
     ctx.save();
     ctx.fillStyle = "#d1d5db";
     ctx.strokeStyle = "#374151";
@@ -157,6 +314,7 @@ export default function SimpleHarmonicOscillator() {
     }
     ctx.restore();
 
+    // Spring
     ctx.save();
     const springStartX = wallX;
     const springEndX = massX - massRadius;
@@ -184,7 +342,16 @@ export default function SimpleHarmonicOscillator() {
     ctx.stroke();
     ctx.restore();
 
+    // Mass (ball)
     ctx.save();
+    // Slightly larger ring when dragging to give feedback
+    if (isDraggingRef.current) {
+      ctx.strokeStyle = "#7f1d1d";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(massX, springY, massRadius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.beginPath();
     ctx.arc(massX, springY, massRadius, 0, Math.PI * 2);
     ctx.fillStyle = "#dc2626";
@@ -194,6 +361,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.stroke();
     ctx.restore();
 
+    // Highlight on ball
     ctx.save();
     ctx.fillStyle = "rgba(255,255,255,0.25)";
     ctx.beginPath();
@@ -201,27 +369,31 @@ export default function SimpleHarmonicOscillator() {
     ctx.fill();
     ctx.restore();
 
-    ctx.save();
-    const arrowLen = Math.abs(x) * 0.6;
-    if (arrowLen > 5) {
-      const dir = x > 0 ? 1 : -1;
-      const arrowY = springY + massRadius + 22;
-      ctx.strokeStyle = "#111827";
-      ctx.fillStyle = "#111827";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(equilibriumX, arrowY);
-      ctx.lineTo(equilibriumX + dir * arrowLen, arrowY);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(equilibriumX + dir * arrowLen, arrowY);
-      ctx.lineTo(equilibriumX + dir * arrowLen - dir * 8, arrowY - 5);
-      ctx.lineTo(equilibriumX + dir * arrowLen - dir * 8, arrowY + 5);
-      ctx.closePath();
-      ctx.fill();
+    // Force arrow (only when not dragging)
+    if (!isDraggingRef.current) {
+      ctx.save();
+      const arrowLen = Math.abs(x) * 0.6;
+      if (arrowLen > 5) {
+        const dir = x > 0 ? 1 : -1;
+        const arrowY = springY + massRadius + 22;
+        ctx.strokeStyle = "#111827";
+        ctx.fillStyle = "#111827";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(equilibriumX, arrowY);
+        ctx.lineTo(equilibriumX + dir * arrowLen, arrowY);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(equilibriumX + dir * arrowLen, arrowY);
+        ctx.lineTo(equilibriumX + dir * arrowLen - dir * 8, arrowY - 5);
+        ctx.lineTo(equilibriumX + dir * arrowLen - dir * 8, arrowY + 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
     }
-    ctx.restore();
 
+    // Equilibrium label
     ctx.save();
     ctx.fillStyle = "#6b7280";
     ctx.font = "11px 'Inter', sans-serif";
@@ -229,6 +401,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.fillText("equilibrium", equilibriumX, springY + massRadius + 52);
     ctx.restore();
 
+    // Track line
     const trackY = springY + massRadius + 10;
     ctx.save();
     ctx.strokeStyle = "#d1d5db";
@@ -247,6 +420,16 @@ export default function SimpleHarmonicOscillator() {
       ctx.stroke();
     });
     ctx.restore();
+
+    // "Drag me" hint — only when not yet dragged
+    if (!isDraggingRef.current) {
+      ctx.save();
+      ctx.fillStyle = "rgba(107,114,128,0.6)";
+      ctx.font = "10px 'Inter', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("drag to reposition", massX, springY - massRadius - 10);
+      ctx.restore();
+    }
   }
 
   function drawGraph(
@@ -270,6 +453,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.fillStyle = "#f9fafb";
     ctx.fillRect(0, offsetY, W, H);
 
+    // Grid
     ctx.save();
     ctx.strokeStyle = "#e5e7eb";
     ctx.lineWidth = 1;
@@ -291,6 +475,7 @@ export default function SimpleHarmonicOscillator() {
     }
     ctx.restore();
 
+    // Axes
     ctx.save();
     ctx.strokeStyle = "#374151";
     ctx.lineWidth = 1.5;
@@ -301,6 +486,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.stroke();
     ctx.restore();
 
+    // Zero line
     ctx.save();
     ctx.strokeStyle = "#9ca3af";
     ctx.lineWidth = 1;
@@ -312,29 +498,38 @@ export default function SimpleHarmonicOscillator() {
     ctx.setLineDash([]);
     ctx.restore();
 
+    // Position curve
     ctx.save();
     const points = 300;
     const timeWindow = 5;
     const startT = elapsed - timeWindow;
+    const rel = releaseRef.current;
 
     ctx.strokeStyle = "#111827";
     ctx.lineWidth = 2;
     ctx.beginPath();
+    let penDown = false;
 
     for (let i = 0; i <= points; i++) {
       const t = startT + (i / points) * timeWindow;
       if (t < 0) continue;
-      const px = amplitude * Math.cos(omega * t);
+      // Use piecewise: before release use 0, after use release formula
+      const dt = t - rel.t;
+      const px = dt >= 0 ? rel.x * Math.cos(omega * dt) : 0;
       const nx = gX + (i / points) * gW;
       const ny = gY + gH / 2 - (px / amplitude) * (gH / 2 - 5);
-      if (i === 0 || t <= 0) ctx.moveTo(nx, ny);
+      if (!penDown) { ctx.moveTo(nx, ny); penDown = true; }
       else ctx.lineTo(nx, ny);
     }
     ctx.stroke();
     ctx.restore();
 
+    // Current position dot
+    const rel2 = releaseRef.current;
+    const curDt = elapsed - rel2.t;
+    const curPx = isDraggingRef.current ? dragXRef.current : rel2.x * Math.cos(omega * curDt);
     const curX = gX + gW;
-    const curY = gY + gH / 2 - (amplitude * Math.cos(omega * elapsed) / amplitude) * (gH / 2 - 5);
+    const curY = gY + gH / 2 - (curPx / amplitude) * (gH / 2 - 5);
     ctx.save();
     ctx.fillStyle = "#dc2626";
     ctx.beginPath();
@@ -342,6 +537,7 @@ export default function SimpleHarmonicOscillator() {
     ctx.fill();
     ctx.restore();
 
+    // Labels
     ctx.save();
     ctx.fillStyle = "#374151";
     ctx.font = "11px 'Inter', sans-serif";
@@ -356,9 +552,8 @@ export default function SimpleHarmonicOscillator() {
 
     ctx.fillStyle = "#9ca3af";
     ctx.font = "10px 'Inter', sans-serif";
-    const timeWindow2 = 5;
     for (let i = 0; i <= 5; i++) {
-      const t = elapsed - timeWindow2 + (i / 5) * timeWindow2;
+      const t = elapsed - timeWindow + (i / 5) * timeWindow;
       if (t < 0) continue;
       const gx = gX + (i / 5) * gW;
       ctx.fillText(`${t.toFixed(1)}s`, gx, gY + gH + 16);
@@ -368,7 +563,8 @@ export default function SimpleHarmonicOscillator() {
 
   const omega = 2 * Math.PI * params.frequency;
   const period = 1 / params.frequency;
-  const energy = 0.5 * params.springConstant * params.amplitude * params.amplitude;
+  const currentAmp = Math.abs(releaseRef.current.x);
+  const energy = 0.5 * params.springConstant * currentAmp * currentAmp;
 
   return (
     <div className="min-h-screen bg-white text-gray-900 flex flex-col">
@@ -413,11 +609,14 @@ export default function SimpleHarmonicOscillator() {
 
       <div className="flex flex-1 overflow-hidden">
         <main className="flex-1 flex flex-col p-4 gap-4 min-w-0">
-          <div className="relative flex-1 rounded-xl overflow-hidden border border-gray-200 bg-white" style={{ minHeight: 380 }}>
+          <div
+            className="relative flex-1 rounded-xl overflow-hidden border border-gray-200 bg-white"
+            style={{ minHeight: 380 }}
+          >
             <canvas
               ref={canvasRef}
               className="w-full h-full"
-              style={{ display: "block" }}
+              style={{ display: "block", cursor }}
             />
           </div>
 
@@ -459,7 +658,11 @@ export default function SimpleHarmonicOscillator() {
                   max={160}
                   step={1}
                   value={params.amplitude}
-                  onChange={e => setParams(p => ({ ...p, amplitude: Number(e.target.value) }))}
+                  onChange={e => {
+                    const a = Number(e.target.value);
+                    setParams(p => ({ ...p, amplitude: a }));
+                    releaseRef.current = { x: a, t: pausedAtRef.current + (startTimeRef.current !== null ? (performance.now() - startTimeRef.current) / 1000 : 0) };
+                  }}
                   className="w-full accent-gray-900"
                 />
               </div>
