@@ -59,53 +59,74 @@ export default function SimpleHarmonicOscillator() {
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
 
+    // Debounce resize via rAF to prevent ResizeObserver loop errors
+    let resizeRaf = 0;
     function resize() {
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
       canvas.width = rect.width * dpr;
       canvas.height = rect.height * dpr;
       if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     resize();
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(resize);
+    });
     observer.observe(canvas);
 
     function draw(ts: number) {
       if (!canvas || !ctx) return;
 
-      if (startTimeRef.current === null && isRunningRef.current) {
-        startTimeRef.current = ts;
+      try {
+        if (startTimeRef.current === null && isRunningRef.current) {
+          startTimeRef.current = ts;
+        }
+
+        const elapsed = getElapsed(ts);
+        const W = canvas.width / dpr;
+        const H = canvas.height / dpr;
+
+        if (W < 10 || H < 10) {
+          animFrameRef.current = requestAnimationFrame(draw);
+          return;
+        }
+
+        const { amplitude, frequency } = paramsRef.current;
+        const omega = 2 * Math.PI * Math.max(frequency, 0.01);
+        const rel = releaseRef.current;
+
+        let x: number;
+        let v: number;
+        let a: number;
+
+        if (isDraggingRef.current) {
+          x = dragXRef.current;
+          v = 0;
+          a = -omega * omega * x;
+        } else {
+          const dt = isRunningRef.current ? elapsed - rel.t : pausedAtRef.current - rel.t;
+          x = rel.x * Math.cos(omega * dt);
+          v = -rel.x * omega * Math.sin(omega * dt);
+          a = -omega * omega * x;
+        }
+
+        // Guard against NaN
+        if (!isFinite(x)) x = 0;
+        if (!isFinite(v)) v = 0;
+        if (!isFinite(a)) a = 0;
+
+        ctx.clearRect(0, 0, W, H);
+        const topSection = H * 0.62;
+        const graphSection = H - topSection;
+
+        drawOscillator(ctx, W, topSection, x, v, a, amplitude, omega, elapsed);
+        drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega, rel);
+      } catch (err) {
+        // Silently swallow canvas draw errors to keep the loop alive
+        console.warn("Draw error:", err);
       }
-
-      const elapsed = getElapsed(ts);
-      const W = canvas.width / dpr;
-      const H = canvas.height / dpr;
-
-      const { amplitude, frequency } = paramsRef.current;
-      const omega = 2 * Math.PI * frequency;
-      const rel = releaseRef.current;
-
-      let x: number;
-      let v: number;
-      let a: number;
-
-      if (isDraggingRef.current) {
-        x = dragXRef.current;
-        v = 0;
-        a = -omega * omega * x;
-      } else {
-        const dt = isRunningRef.current ? elapsed - rel.t : pausedAtRef.current - rel.t;
-        x = rel.x * Math.cos(omega * dt);
-        v = -rel.x * omega * Math.sin(omega * dt);
-        a = -omega * omega * x;
-      }
-
-      ctx.clearRect(0, 0, W, H);
-      const topSection = H * 0.62;
-      const graphSection = H - topSection;
-
-      drawOscillator(ctx, W, topSection, x, v, a, amplitude, omega, elapsed);
-      drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega, rel);
 
       animFrameRef.current = requestAnimationFrame(draw);
     }
@@ -113,6 +134,7 @@ export default function SimpleHarmonicOscillator() {
     animFrameRef.current = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(animFrameRef.current);
+      cancelAnimationFrame(resizeRaf);
       observer.disconnect();
     };
   }, []);
@@ -311,23 +333,33 @@ export default function SimpleHarmonicOscillator() {
     const springLen = springEndX - springStartX;
     const coils = 10;
     const coilSpacing = springLen / (coils * 2 + 2);
-    const coilAmp = 10;
-    ctx.strokeStyle = "#374151";
-    ctx.lineWidth = 2;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(springStartX, springY);
-    ctx.lineTo(springStartX + coilSpacing, springY);
-    for (let i = 0; i < coils; i++) {
-      const x0 = springStartX + coilSpacing + i * 2 * coilSpacing;
-      ctx.lineTo(x0 + coilSpacing * 0.5, springY - coilAmp);
-      ctx.lineTo(x0 + coilSpacing, springY + coilAmp);
-      ctx.lineTo(x0 + coilSpacing * 1.5, springY - coilAmp);
-      ctx.lineTo(x0 + 2 * coilSpacing, springY);
+    if (coilSpacing > 0) {
+      const coilAmp = Math.min(10, coilSpacing * 0.8);
+      ctx.strokeStyle = "#374151";
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(springStartX, springY);
+      ctx.lineTo(springStartX + coilSpacing, springY);
+      for (let i = 0; i < coils; i++) {
+        const x0 = springStartX + coilSpacing + i * 2 * coilSpacing;
+        ctx.lineTo(x0 + coilSpacing * 0.5, springY - coilAmp);
+        ctx.lineTo(x0 + coilSpacing, springY + coilAmp);
+        ctx.lineTo(x0 + coilSpacing * 1.5, springY - coilAmp);
+        ctx.lineTo(x0 + 2 * coilSpacing, springY);
+      }
+      ctx.lineTo(springEndX, springY);
+      ctx.stroke();
+    } else {
+      // Draw compressed spring as a flat line
+      ctx.strokeStyle = "#374151";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(springStartX, springY);
+      ctx.lineTo(Math.max(springStartX, springEndX), springY);
+      ctx.stroke();
     }
-    ctx.lineTo(springEndX, springY);
-    ctx.stroke();
     ctx.restore();
 
     // Ball drag ring
@@ -484,7 +516,7 @@ export default function SimpleHarmonicOscillator() {
     const points = 400;
     const timeWindow = 5;
     const startT = elapsed - timeWindow;
-    const dispAmp = Math.abs(rel.x) || amplitude;
+    const dispAmp = Math.max(Math.abs(rel.x), amplitude, 1);
 
     ctx.strokeStyle = "#111827";
     ctx.lineWidth = 2;
