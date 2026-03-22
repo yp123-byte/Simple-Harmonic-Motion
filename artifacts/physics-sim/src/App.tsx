@@ -25,7 +25,7 @@ export default function App() {
               <path d="M1 8 C3 4, 5 4, 8 8 S13 12, 15 8" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
             </svg>
           </div>
-          <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">Physics Simulations</span>
+          <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">Periodic Motion Simulations</span>
         </div>
 
         <nav className="flex h-full">

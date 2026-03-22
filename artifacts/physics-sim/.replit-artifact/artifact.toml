@@ -1,6 +1,6 @@
 kind = "web"
 previewPath = "/"
-title = "Physics Simulations"
+title = "Periodic Motion Simulations"
 version = "1.0.0"
 id = "artifacts/physics-sim"
 router = "path"
