@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 
 interface OscillatorParams {
   amplitude: number;
@@ -11,6 +11,10 @@ export default function SimpleHarmonicOscillator() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animFrameRef = useRef<number>(0);
   const startTimeRef = useRef<number | null>(null);
+  const pausedAtRef = useRef<number>(0);
+  const isRunningRef = useRef<boolean>(true);
+
+  const [isRunning, setIsRunning] = useState(true);
   const [params, setParams] = useState<OscillatorParams>({
     amplitude: 120,
     frequency: 0.8,
@@ -23,6 +27,25 @@ export default function SimpleHarmonicOscillator() {
 
   const paramsRef = useRef(params);
   paramsRef.current = params;
+
+  const drawFrame = useCallback((ctx: CanvasRenderingContext2D, W: number, H: number, elapsed: number) => {
+    const { amplitude, frequency } = paramsRef.current;
+    const omega = 2 * Math.PI * frequency;
+    const x = amplitude * Math.cos(omega * elapsed);
+    const v = -amplitude * omega * Math.sin(omega * elapsed);
+
+    setTime(elapsed);
+    setPosition(x);
+    setVelocity(v);
+
+    ctx.clearRect(0, 0, W, H);
+
+    const topSection = H * 0.62;
+    const graphSection = H - topSection;
+
+    drawOscillator(ctx, W, topSection, x, amplitude, omega, elapsed);
+    drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -46,28 +69,19 @@ export default function SimpleHarmonicOscillator() {
 
     function draw(ts: number) {
       if (!canvas || !ctx) return;
+
+      if (!isRunningRef.current) {
+        animFrameRef.current = requestAnimationFrame(draw);
+        return;
+      }
+
       if (startTimeRef.current === null) startTimeRef.current = ts;
-      const elapsed = (ts - startTimeRef.current) / 1000;
-
-      const { amplitude, frequency } = paramsRef.current;
-      const omega = 2 * Math.PI * frequency;
-      const x = amplitude * Math.cos(omega * elapsed);
-      const v = -amplitude * omega * Math.sin(omega * elapsed);
-
-      setTime(elapsed);
-      setPosition(x);
-      setVelocity(v);
+      const elapsed = pausedAtRef.current + (ts - startTimeRef.current) / 1000;
 
       const W = canvas.width / dpr;
       const H = canvas.height / dpr;
 
-      ctx.clearRect(0, 0, W, H);
-
-      const topSection = H * 0.62;
-      const graphSection = H - topSection;
-
-      drawOscillator(ctx, W, topSection, x, amplitude);
-      drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega);
+      drawFrame(ctx, W, H, elapsed);
 
       animFrameRef.current = requestAnimationFrame(draw);
     }
@@ -78,14 +92,31 @@ export default function SimpleHarmonicOscillator() {
       cancelAnimationFrame(animFrameRef.current);
       observer.disconnect();
     };
-  }, []);
+  }, [drawFrame]);
+
+  function togglePlayPause() {
+    if (isRunningRef.current) {
+      isRunningRef.current = false;
+      setIsRunning(false);
+      if (startTimeRef.current !== null) {
+        pausedAtRef.current = pausedAtRef.current + (performance.now() - startTimeRef.current) / 1000;
+      }
+      startTimeRef.current = null;
+    } else {
+      isRunningRef.current = true;
+      setIsRunning(true);
+      startTimeRef.current = null;
+    }
+  }
 
   function drawOscillator(
     ctx: CanvasRenderingContext2D,
     W: number,
     H: number,
     x: number,
-    amplitude: number
+    amplitude: number,
+    _omega: number,
+    _elapsed: number
   ) {
     const centerX = W / 2;
     const wallX = centerX - amplitude - 60;
@@ -94,17 +125,11 @@ export default function SimpleHarmonicOscillator() {
     const springY = H * 0.45;
     const massRadius = 22;
 
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(0, 0, W, H);
-
-    const gradient = ctx.createLinearGradient(0, 0, W, H);
-    gradient.addColorStop(0, "rgba(30, 41, 59, 0.8)");
-    gradient.addColorStop(1, "rgba(15, 23, 42, 0.9)");
-    ctx.fillStyle = gradient;
+    ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, W, H);
 
     ctx.save();
-    ctx.strokeStyle = "#334155";
+    ctx.strokeStyle = "#999999";
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 8]);
     ctx.beginPath();
@@ -115,15 +140,14 @@ export default function SimpleHarmonicOscillator() {
     ctx.restore();
 
     ctx.save();
-    ctx.fillStyle = "#1e3a5f";
-    ctx.strokeStyle = "#3b82f6";
+    ctx.fillStyle = "#d1d5db";
+    ctx.strokeStyle = "#374151";
     ctx.lineWidth = 2;
     ctx.fillRect(wallX - 24, springY - 60, 24, 120);
     ctx.strokeRect(wallX - 24, springY - 60, 24, 120);
-
     const brickCount = 6;
     const brickH = 120 / brickCount;
-    ctx.strokeStyle = "rgba(59, 130, 246, 0.3)";
+    ctx.strokeStyle = "#9ca3af";
     ctx.lineWidth = 1;
     for (let i = 0; i < brickCount; i++) {
       ctx.beginPath();
@@ -141,20 +165,14 @@ export default function SimpleHarmonicOscillator() {
     const coilSpacing = springLen / (coils * 2 + 2);
     const coilAmp = 10;
 
-    const springGrad = ctx.createLinearGradient(springStartX, 0, springEndX, 0);
-    springGrad.addColorStop(0, "#64748b");
-    springGrad.addColorStop(0.5, "#94a3b8");
-    springGrad.addColorStop(1, "#64748b");
-
-    ctx.strokeStyle = springGrad;
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#374151";
+    ctx.lineWidth = 2;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
 
     ctx.beginPath();
     ctx.moveTo(springStartX, springY);
     ctx.lineTo(springStartX + coilSpacing, springY);
-
     for (let i = 0; i < coils; i++) {
       const x0 = springStartX + coilSpacing + i * 2 * coilSpacing;
       ctx.lineTo(x0 + coilSpacing * 0.5, springY - coilAmp);
@@ -166,33 +184,18 @@ export default function SimpleHarmonicOscillator() {
     ctx.stroke();
     ctx.restore();
 
-    const tension = Math.abs(x) / amplitude;
-    const massGrad = ctx.createRadialGradient(
-      massX - 8,
-      springY - 8,
-      2,
-      massX,
-      springY,
-      massRadius
-    );
-    massGrad.addColorStop(0, `rgba(${lerp(147, 239, tension)}, ${lerp(197, 68, tension)}, ${lerp(253, 68, tension)}, 1)`);
-    massGrad.addColorStop(0.6, `rgba(${lerp(109, 220, tension)}, ${lerp(40, 38, tension)}, ${lerp(217, 38, tension)}, 1)`);
-    massGrad.addColorStop(1, `rgba(${lerp(76, 185, tension)}, ${lerp(29, 28, tension)}, ${lerp(190, 28, tension)}, 1)`);
-
     ctx.save();
-    ctx.shadowColor = tension > 0.5 ? "rgba(239, 68, 68, 0.6)" : "rgba(139, 92, 246, 0.6)";
-    ctx.shadowBlur = 20;
     ctx.beginPath();
     ctx.arc(massX, springY, massRadius, 0, Math.PI * 2);
-    ctx.fillStyle = massGrad;
+    ctx.fillStyle = "#dc2626";
     ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#991b1b";
+    ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
 
     ctx.save();
-    ctx.fillStyle = "rgba(255,255,255,0.15)";
+    ctx.fillStyle = "rgba(255,255,255,0.25)";
     ctx.beginPath();
     ctx.ellipse(massX - 6, springY - 8, 8, 5, -Math.PI / 4, 0, Math.PI * 2);
     ctx.fill();
@@ -203,11 +206,9 @@ export default function SimpleHarmonicOscillator() {
     if (arrowLen > 5) {
       const dir = x > 0 ? 1 : -1;
       const arrowY = springY + massRadius + 22;
-      ctx.strokeStyle = x > 0 ? "rgba(251, 191, 36, 0.9)" : "rgba(34, 211, 238, 0.9)";
-      ctx.fillStyle = x > 0 ? "rgba(251, 191, 36, 0.9)" : "rgba(34, 211, 238, 0.9)";
+      ctx.strokeStyle = "#111827";
+      ctx.fillStyle = "#111827";
       ctx.lineWidth = 2;
-      ctx.shadowColor = x > 0 ? "rgba(251, 191, 36, 0.5)" : "rgba(34, 211, 238, 0.5)";
-      ctx.shadowBlur = 8;
       ctx.beginPath();
       ctx.moveTo(equilibriumX, arrowY);
       ctx.lineTo(equilibriumX + dir * arrowLen, arrowY);
@@ -222,24 +223,23 @@ export default function SimpleHarmonicOscillator() {
     ctx.restore();
 
     ctx.save();
-    ctx.fillStyle = "rgba(100, 116, 139, 0.7)";
-    ctx.font = "11px 'Inter', monospace";
+    ctx.fillStyle = "#6b7280";
+    ctx.font = "11px 'Inter', sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("equilibrium", equilibriumX, springY + massRadius + 52);
     ctx.restore();
 
     const trackY = springY + massRadius + 10;
     ctx.save();
-    ctx.strokeStyle = "rgba(100, 116, 139, 0.4)";
+    ctx.strokeStyle = "#d1d5db";
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 4]);
     ctx.beginPath();
     ctx.moveTo(equilibriumX - amplitude, trackY);
     ctx.lineTo(equilibriumX + amplitude, trackY);
     ctx.stroke();
-
     ctx.setLineDash([]);
-    ctx.strokeStyle = "rgba(100, 116, 139, 0.6)";
+    ctx.strokeStyle = "#9ca3af";
     [-amplitude, 0, amplitude].forEach((pos) => {
       ctx.beginPath();
       ctx.moveTo(equilibriumX + pos, trackY - 4);
@@ -247,10 +247,6 @@ export default function SimpleHarmonicOscillator() {
       ctx.stroke();
     });
     ctx.restore();
-  }
-
-  function lerp(a: number, b: number, t: number) {
-    return Math.round(a + (b - a) * t);
   }
 
   function drawGraph(
@@ -271,11 +267,11 @@ export default function SimpleHarmonicOscillator() {
     const gX = padL;
     const gY = offsetY + padT;
 
-    ctx.fillStyle = "rgba(15, 23, 42, 0.95)";
+    ctx.fillStyle = "#f9fafb";
     ctx.fillRect(0, offsetY, W, H);
 
     ctx.save();
-    ctx.strokeStyle = "rgba(30, 41, 59, 0.8)";
+    ctx.strokeStyle = "#e5e7eb";
     ctx.lineWidth = 1;
     const gridLines = 4;
     for (let i = 0; i <= gridLines; i++) {
@@ -285,10 +281,7 @@ export default function SimpleHarmonicOscillator() {
       ctx.lineTo(gX + gW, gy);
       ctx.stroke();
     }
-
-    const timeWindow = 5;
     const steps = 8;
-    ctx.strokeStyle = "rgba(51, 65, 85, 0.6)";
     for (let i = 0; i <= steps; i++) {
       const gx = gX + (i / steps) * gW;
       ctx.beginPath();
@@ -299,8 +292,8 @@ export default function SimpleHarmonicOscillator() {
     ctx.restore();
 
     ctx.save();
-    ctx.strokeStyle = "rgba(51, 65, 85, 0.9)";
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#374151";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(gX, gY);
     ctx.lineTo(gX, gY + gH);
@@ -309,8 +302,8 @@ export default function SimpleHarmonicOscillator() {
     ctx.restore();
 
     ctx.save();
-    ctx.strokeStyle = "rgba(99, 102, 241, 0.7)";
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#9ca3af";
+    ctx.lineWidth = 1;
     ctx.setLineDash([4, 6]);
     ctx.beginPath();
     ctx.moveTo(gX, gY + gH / 2);
@@ -321,16 +314,11 @@ export default function SimpleHarmonicOscillator() {
 
     ctx.save();
     const points = 300;
+    const timeWindow = 5;
     const startT = elapsed - timeWindow;
 
-    const posGrad = ctx.createLinearGradient(gX, 0, gX + gW, 0);
-    posGrad.addColorStop(0, "rgba(139, 92, 246, 0.1)");
-    posGrad.addColorStop(1, "rgba(139, 92, 246, 1)");
-
-    ctx.strokeStyle = posGrad;
-    ctx.lineWidth = 2.5;
-    ctx.shadowColor = "rgba(139, 92, 246, 0.5)";
-    ctx.shadowBlur = 6;
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 2;
     ctx.beginPath();
 
     for (let i = 0; i <= points; i++) {
@@ -343,36 +331,34 @@ export default function SimpleHarmonicOscillator() {
       else ctx.lineTo(nx, ny);
     }
     ctx.stroke();
-    ctx.shadowBlur = 0;
     ctx.restore();
 
     const curX = gX + gW;
     const curY = gY + gH / 2 - (amplitude * Math.cos(omega * elapsed) / amplitude) * (gH / 2 - 5);
     ctx.save();
-    ctx.shadowColor = "rgba(139, 92, 246, 0.8)";
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = "#a78bfa";
+    ctx.fillStyle = "#dc2626";
     ctx.beginPath();
     ctx.arc(curX, curY, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
     ctx.save();
-    ctx.fillStyle = "rgba(148, 163, 184, 0.9)";
-    ctx.font = "11px 'Inter', monospace";
+    ctx.fillStyle = "#374151";
+    ctx.font = "11px 'Inter', sans-serif";
     ctx.textAlign = "right";
     ctx.fillText("+A", gX - 6, gY + 5 + 4);
     ctx.fillText("0", gX - 6, gY + gH / 2 + 4);
     ctx.fillText("-A", gX - 6, gY + gH - 4);
 
     ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(100, 116, 139, 0.8)";
+    ctx.fillStyle = "#6b7280";
     ctx.fillText("x(t) = A·cos(ωt)", gX + gW / 2, offsetY + H - 4);
 
-    ctx.fillStyle = "rgba(148, 163, 184, 0.7)";
-    ctx.font = "10px 'Inter', monospace";
+    ctx.fillStyle = "#9ca3af";
+    ctx.font = "10px 'Inter', sans-serif";
+    const timeWindow2 = 5;
     for (let i = 0; i <= 5; i++) {
-      const t = elapsed - timeWindow + (i / 5) * timeWindow;
+      const t = elapsed - timeWindow2 + (i / 5) * timeWindow2;
       if (t < 0) continue;
       const gx = gX + (i / 5) * gW;
       ctx.fillText(`${t.toFixed(1)}s`, gx, gY + gH + 16);
@@ -385,22 +371,49 @@ export default function SimpleHarmonicOscillator() {
   const energy = 0.5 * params.springConstant * params.amplitude * params.amplitude;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      <header className="border-b border-slate-800 px-6 py-4 flex items-center gap-4">
-        <div className="w-8 h-8 rounded-lg bg-violet-600 flex items-center justify-center">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M1 8 C3 4, 5 4, 8 8 S13 12, 15 8" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
-          </svg>
+    <div className="min-h-screen bg-white text-gray-900 flex flex-col">
+      <header className="border-b border-gray-200 px-6 py-4 flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M1 8 C3 4, 5 4, 8 8 S13 12, 15 8" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
+            </svg>
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold text-gray-900">Physics Simulations</h1>
+            <p className="text-xs text-gray-500">Simple Harmonic Oscillator</p>
+          </div>
         </div>
-        <div>
-          <h1 className="text-lg font-semibold text-slate-100">Physics Simulations</h1>
-          <p className="text-xs text-slate-400">Simple Harmonic Oscillator</p>
-        </div>
+        <button
+          onClick={togglePlayPause}
+          className={`flex items-center gap-2 px-5 py-2 rounded-lg font-medium text-sm transition-colors border ${
+            isRunning
+              ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
+              : "bg-gray-900 text-white border-gray-900 hover:bg-gray-700"
+          }`}
+        >
+          {isRunning ? (
+            <>
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
+                <rect x="2" y="1" width="4" height="12" rx="1"/>
+                <rect x="8" y="1" width="4" height="12" rx="1"/>
+              </svg>
+              Pause
+            </>
+          ) : (
+            <>
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
+                <polygon points="2,1 13,7 2,13"/>
+              </svg>
+              Resume
+            </>
+          )}
+        </button>
       </header>
 
       <div className="flex flex-1 overflow-hidden">
         <main className="flex-1 flex flex-col p-4 gap-4 min-w-0">
-          <div className="relative flex-1 rounded-xl overflow-hidden border border-slate-800 bg-slate-900" style={{ minHeight: 380 }}>
+          <div className="relative flex-1 rounded-xl overflow-hidden border border-gray-200 bg-white" style={{ minHeight: 380 }}>
             <canvas
               ref={canvasRef}
               className="w-full h-full"
@@ -409,36 +422,36 @@ export default function SimpleHarmonicOscillator() {
           </div>
 
           <div className="grid grid-cols-3 gap-3">
-            <div className="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3">
-              <div className="text-xs text-slate-400 mb-1">Position</div>
-              <div className="text-xl font-mono font-semibold text-violet-400">
-                {position.toFixed(1)} <span className="text-sm text-slate-500">px</span>
+            <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
+              <div className="text-xs text-gray-500 mb-1">Position</div>
+              <div className="text-xl font-mono font-semibold text-gray-900">
+                {position.toFixed(1)} <span className="text-sm text-gray-400">px</span>
               </div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3">
-              <div className="text-xs text-slate-400 mb-1">Velocity</div>
-              <div className="text-xl font-mono font-semibold text-cyan-400">
-                {velocity.toFixed(1)} <span className="text-sm text-slate-500">px/s</span>
+            <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
+              <div className="text-xs text-gray-500 mb-1">Velocity</div>
+              <div className="text-xl font-mono font-semibold text-gray-900">
+                {velocity.toFixed(1)} <span className="text-sm text-gray-400">px/s</span>
               </div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 rounded-lg px-4 py-3">
-              <div className="text-xs text-slate-400 mb-1">Time</div>
-              <div className="text-xl font-mono font-semibold text-emerald-400">
-                {time.toFixed(2)} <span className="text-sm text-slate-500">s</span>
+            <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
+              <div className="text-xs text-gray-500 mb-1">Time</div>
+              <div className="text-xl font-mono font-semibold text-gray-900">
+                {time.toFixed(2)} <span className="text-sm text-gray-400">s</span>
               </div>
             </div>
           </div>
         </main>
 
-        <aside className="w-72 border-l border-slate-800 bg-slate-900 p-5 flex flex-col gap-6 overflow-y-auto">
+        <aside className="w-72 border-l border-gray-200 bg-gray-50 p-5 flex flex-col gap-6 overflow-y-auto">
           <div>
-            <h2 className="text-sm font-semibold text-slate-300 mb-4">Parameters</h2>
+            <h2 className="text-sm font-semibold text-gray-800 mb-4">Parameters</h2>
 
             <div className="space-y-5">
               <div>
                 <div className="flex justify-between mb-1.5">
-                  <label className="text-xs text-slate-400">Amplitude (A)</label>
-                  <span className="text-xs font-mono text-violet-400">{params.amplitude}px</span>
+                  <label className="text-xs text-gray-600">Amplitude (A)</label>
+                  <span className="text-xs font-mono text-gray-900">{params.amplitude}px</span>
                 </div>
                 <input
                   type="range"
@@ -447,14 +460,14 @@ export default function SimpleHarmonicOscillator() {
                   step={1}
                   value={params.amplitude}
                   onChange={e => setParams(p => ({ ...p, amplitude: Number(e.target.value) }))}
-                  className="w-full accent-violet-500"
+                  className="w-full accent-gray-900"
                 />
               </div>
 
               <div>
                 <div className="flex justify-between mb-1.5">
-                  <label className="text-xs text-slate-400">Frequency (f)</label>
-                  <span className="text-xs font-mono text-violet-400">{params.frequency.toFixed(2)} Hz</span>
+                  <label className="text-xs text-gray-600">Frequency (f)</label>
+                  <span className="text-xs font-mono text-gray-900">{params.frequency.toFixed(2)} Hz</span>
                 </div>
                 <input
                   type="range"
@@ -463,14 +476,14 @@ export default function SimpleHarmonicOscillator() {
                   step={0.05}
                   value={params.frequency}
                   onChange={e => setParams(p => ({ ...p, frequency: Number(e.target.value) }))}
-                  className="w-full accent-violet-500"
+                  className="w-full accent-gray-900"
                 />
               </div>
 
               <div>
                 <div className="flex justify-between mb-1.5">
-                  <label className="text-xs text-slate-400">Spring Constant (k)</label>
-                  <span className="text-xs font-mono text-violet-400">{params.springConstant} N/m</span>
+                  <label className="text-xs text-gray-600">Spring Constant (k)</label>
+                  <span className="text-xs font-mono text-gray-900">{params.springConstant} N/m</span>
                 </div>
                 <input
                   type="range"
@@ -479,14 +492,14 @@ export default function SimpleHarmonicOscillator() {
                   step={1}
                   value={params.springConstant}
                   onChange={e => setParams(p => ({ ...p, springConstant: Number(e.target.value) }))}
-                  className="w-full accent-violet-500"
+                  className="w-full accent-gray-900"
                 />
               </div>
 
               <div>
                 <div className="flex justify-between mb-1.5">
-                  <label className="text-xs text-slate-400">Mass (m)</label>
-                  <span className="text-xs font-mono text-violet-400">{params.mass.toFixed(1)} kg</span>
+                  <label className="text-xs text-gray-600">Mass (m)</label>
+                  <span className="text-xs font-mono text-gray-900">{params.mass.toFixed(1)} kg</span>
                 </div>
                 <input
                   type="range"
@@ -495,14 +508,14 @@ export default function SimpleHarmonicOscillator() {
                   step={0.1}
                   value={params.mass}
                   onChange={e => setParams(p => ({ ...p, mass: Number(e.target.value) }))}
-                  className="w-full accent-violet-500"
+                  className="w-full accent-gray-900"
                 />
               </div>
             </div>
           </div>
 
-          <div className="border-t border-slate-800 pt-5">
-            <h2 className="text-sm font-semibold text-slate-300 mb-4">Derived Values</h2>
+          <div className="border-t border-gray-200 pt-5">
+            <h2 className="text-sm font-semibold text-gray-800 mb-4">Derived Values</h2>
             <div className="space-y-3">
               {[
                 { label: "Angular Frequency (ω)", value: `${omega.toFixed(3)} rad/s` },
@@ -511,19 +524,20 @@ export default function SimpleHarmonicOscillator() {
                 { label: "Equation", value: `x(t) = A·cos(ωt)` },
               ].map(({ label, value }) => (
                 <div key={label} className="flex justify-between items-start gap-2">
-                  <span className="text-xs text-slate-400 leading-tight">{label}</span>
-                  <span className="text-xs font-mono text-cyan-400 text-right shrink-0">{value}</span>
+                  <span className="text-xs text-gray-500 leading-tight">{label}</span>
+                  <span className="text-xs font-mono text-gray-900 text-right shrink-0">{value}</span>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="border-t border-slate-800 pt-5">
-            <h2 className="text-sm font-semibold text-slate-300 mb-3">About</h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
+          <div className="border-t border-gray-200 pt-5">
+            <h2 className="text-sm font-semibold text-gray-800 mb-3">About</h2>
+            <p className="text-xs text-gray-500 leading-relaxed">
               A simple harmonic oscillator is a mass on a frictionless surface attached to a spring.
               With perfectly elastic collisions, energy is fully conserved and the motion repeats
-              indefinitely. The restoring force obeys Hooke's law: <span className="font-mono text-violet-400">F = -kx</span>.
+              indefinitely. The restoring force obeys Hooke's law:{" "}
+              <span className="font-mono text-gray-900">F = -kx</span>.
             </p>
           </div>
         </aside>
