@@ -2,13 +2,15 @@ import { useState } from "react";
 import SimpleHarmonicOscillator from "@/components/SimpleHarmonicOscillator";
 import DampedOscillator from "@/components/DampedOscillator";
 import DrivenOscillator from "@/components/DrivenOscillator";
+import Pendulum from "@/components/Pendulum";
 
-type Tab = "sho" | "damped" | "driven";
+type Tab = "sho" | "damped" | "driven" | "pendulum";
 
 const TABS: { id: Tab; label: string; sub: string }[] = [
   { id: "sho", label: "Simple Harmonic", sub: "x = A·cos(ωt)" },
   { id: "damped", label: "Damped Harmonic", sub: "x = Ae⁻ᵞᵗcos(ωt)" },
   { id: "driven", label: "Driven Harmonic", sub: "F(t) = F₀cos(ωt)" },
+  { id: "pendulum", label: "Pendulum", sub: "θ̈ + (g/L)sinθ = 0" },
 ];
 
 export default function App() {
@@ -49,6 +51,7 @@ export default function App() {
         {tab === "sho" && <SimpleHarmonicOscillator />}
         {tab === "damped" && <DampedOscillator />}
         {tab === "driven" && <DrivenOscillator />}
+        {tab === "pendulum" && <Pendulum />}
       </div>
     </div>
   );
