@@ -5,11 +5,51 @@ interface OscillatorParams {
   frequency: number;
   mass: number;
   springConstant: number;
+  damping: number;
 }
 
 interface ReleaseState {
   x: number;
+  v: number;
   t: number;
+}
+
+function dampedPosition(x0: number, v0: number, omega0: number, zeta: number, dt: number) {
+  if (dt < 0) dt = 0;
+  if (zeta < 1e-6) {
+    // Undamped
+    const x = x0 * Math.cos(omega0 * dt) + (v0 / omega0) * Math.sin(omega0 * dt);
+    const v = -x0 * omega0 * Math.sin(omega0 * dt) + v0 * Math.cos(omega0 * dt);
+    return { x, v };
+  }
+  const alpha = zeta * omega0;
+  if (Math.abs(zeta - 1) < 1e-4) {
+    // Critically damped
+    const e = Math.exp(-alpha * dt);
+    const x = e * (x0 + (v0 + alpha * x0) * dt);
+    const v = e * ((v0 + alpha * x0) * (1 - alpha * dt) - alpha * x0);
+    return { x, v };
+  }
+  if (zeta < 1) {
+    // Underdamped
+    const wd = omega0 * Math.sqrt(1 - zeta * zeta);
+    const e = Math.exp(-alpha * dt);
+    const B1 = x0;
+    const B2 = (v0 + alpha * x0) / wd;
+    const x = e * (B1 * Math.cos(wd * dt) + B2 * Math.sin(wd * dt));
+    const v = e * ((-alpha * B1 + wd * B2) * Math.cos(wd * dt) + (-wd * B1 - alpha * B2) * Math.sin(wd * dt));
+    return { x, v };
+  }
+  // Overdamped
+  const gamma = omega0 * Math.sqrt(zeta * zeta - 1);
+  const r1 = -alpha + gamma;
+  const r2 = -alpha - gamma;
+  const denom = r1 - r2;
+  const C1 = (v0 - r2 * x0) / denom;
+  const C2 = (r1 * x0 - v0) / denom;
+  const x = C1 * Math.exp(r1 * dt) + C2 * Math.exp(r2 * dt);
+  const v = C1 * r1 * Math.exp(r1 * dt) + C2 * r2 * Math.exp(r2 * dt);
+  return { x, v };
 }
 
 export default function SimpleHarmonicOscillator() {
@@ -18,7 +58,7 @@ export default function SimpleHarmonicOscillator() {
   const startTimeRef = useRef<number | null>(null);
   const pausedAtRef = useRef<number>(0);
   const isRunningRef = useRef<boolean>(true);
-  const releaseRef = useRef<ReleaseState>({ x: 120, t: 0 });
+  const releaseRef = useRef<ReleaseState>({ x: 120, v: 0, t: 0 });
 
   const isDraggingRef = useRef<boolean>(false);
   const dragXRef = useRef<number>(0);
@@ -35,6 +75,7 @@ export default function SimpleHarmonicOscillator() {
     frequency: 0.8,
     mass: 1.0,
     springConstant: 25,
+    damping: 0,
   });
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -93,8 +134,9 @@ export default function SimpleHarmonicOscillator() {
           return;
         }
 
-        const { amplitude, frequency } = paramsRef.current;
-        const omega = 2 * Math.PI * Math.max(frequency, 0.01);
+        const { amplitude, frequency, damping } = paramsRef.current;
+        const omega0 = 2 * Math.PI * Math.max(frequency, 0.01);
+        const zeta = Math.max(0, damping);
         const rel = releaseRef.current;
 
         let x: number;
@@ -104,12 +146,13 @@ export default function SimpleHarmonicOscillator() {
         if (isDraggingRef.current) {
           x = dragXRef.current;
           v = 0;
-          a = -omega * omega * x;
+          a = -omega0 * omega0 * x;
         } else {
           const dt = isRunningRef.current ? elapsed - rel.t : pausedAtRef.current - rel.t;
-          x = rel.x * Math.cos(omega * dt);
-          v = -rel.x * omega * Math.sin(omega * dt);
-          a = -omega * omega * x;
+          const state = dampedPosition(rel.x, rel.v, omega0, zeta, dt);
+          x = state.x;
+          v = state.v;
+          a = -omega0 * omega0 * x - 2 * zeta * omega0 * v;
         }
 
         // Guard against NaN
@@ -121,8 +164,8 @@ export default function SimpleHarmonicOscillator() {
         const topSection = H * 0.62;
         const graphSection = H - topSection;
 
-        drawOscillator(ctx, W, topSection, x, v, a, amplitude, omega, elapsed);
-        drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega, rel);
+        drawOscillator(ctx, W, topSection, x, v, a, amplitude, omega0, elapsed);
+        drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega0, zeta, rel);
       } catch (err) {
         // Silently swallow canvas draw errors to keep the loop alive
         console.warn("Draw error:", err);
@@ -174,7 +217,7 @@ export default function SimpleHarmonicOscillator() {
         startTimeRef.current !== null
           ? pausedAtRef.current + (now - startTimeRef.current) / 1000
           : pausedAtRef.current;
-      releaseRef.current = { x: dragXRef.current, t: elapsed };
+      releaseRef.current = { x: dragXRef.current, v: 0, t: elapsed };
     }
 
     function onMouseDown(e: MouseEvent) {
