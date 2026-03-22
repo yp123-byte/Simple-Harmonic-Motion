@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Physics Simulations"
+version = "1.0.0"
+id = "artifacts/physics-sim"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19437
+
+[services.development]
+run = "pnpm --filter @workspace/physics-sim run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/physics-sim", "run", "build" ]
+publicDir = "artifacts/physics-sim/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19437"
+BASE_PATH = "/"
