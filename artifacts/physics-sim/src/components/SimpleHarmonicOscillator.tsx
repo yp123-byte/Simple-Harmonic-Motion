@@ -1,856 +1,384 @@
 import { useEffect, useRef, useState } from "react";
 
-interface OscillatorParams {
+interface Params {
   amplitude: number;
   frequency: number;
   mass: number;
   springConstant: number;
-  damping: number;
 }
 
-interface ReleaseState {
+interface Release {
   x: number;
-  v: number;
   t: number;
-}
-
-function dampedPosition(x0: number, v0: number, omega0: number, zeta: number, dt: number) {
-  if (dt < 0) dt = 0;
-  if (zeta < 1e-6) {
-    // Undamped
-    const x = x0 * Math.cos(omega0 * dt) + (v0 / omega0) * Math.sin(omega0 * dt);
-    const v = -x0 * omega0 * Math.sin(omega0 * dt) + v0 * Math.cos(omega0 * dt);
-    return { x, v };
-  }
-  const alpha = zeta * omega0;
-  if (Math.abs(zeta - 1) < 1e-4) {
-    // Critically damped
-    const e = Math.exp(-alpha * dt);
-    const x = e * (x0 + (v0 + alpha * x0) * dt);
-    const v = e * ((v0 + alpha * x0) * (1 - alpha * dt) - alpha * x0);
-    return { x, v };
-  }
-  if (zeta < 1) {
-    // Underdamped
-    const wd = omega0 * Math.sqrt(1 - zeta * zeta);
-    const e = Math.exp(-alpha * dt);
-    const B1 = x0;
-    const B2 = (v0 + alpha * x0) / wd;
-    const x = e * (B1 * Math.cos(wd * dt) + B2 * Math.sin(wd * dt));
-    const v = e * ((-alpha * B1 + wd * B2) * Math.cos(wd * dt) + (-wd * B1 - alpha * B2) * Math.sin(wd * dt));
-    return { x, v };
-  }
-  // Overdamped
-  const gamma = omega0 * Math.sqrt(zeta * zeta - 1);
-  const r1 = -alpha + gamma;
-  const r2 = -alpha - gamma;
-  const denom = r1 - r2;
-  const C1 = (v0 - r2 * x0) / denom;
-  const C2 = (r1 * x0 - v0) / denom;
-  const x = C1 * Math.exp(r1 * dt) + C2 * Math.exp(r2 * dt);
-  const v = C1 * r1 * Math.exp(r1 * dt) + C2 * r2 * Math.exp(r2 * dt);
-  return { x, v };
 }
 
 export default function SimpleHarmonicOscillator() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const animFrameRef = useRef<number>(0);
-  const startTimeRef = useRef<number | null>(null);
-  const pausedAtRef = useRef<number>(0);
-  const isRunningRef = useRef<boolean>(true);
-  const releaseRef = useRef<ReleaseState>({ x: 120, v: 0, t: 0 });
-
-  const isDraggingRef = useRef<boolean>(false);
-  const dragXRef = useRef<number>(0);
-  const ballCenterRef = useRef<{ cx: number; cy: number; r: number }>({ cx: 0, cy: 0, r: 22 });
-  const equilibriumXRef = useRef<number>(0);
+  const rafRef = useRef(0);
+  const startTRef = useRef<number | null>(null);
+  const pausedAtRef = useRef(0);
+  const runningRef = useRef(true);
+  const releaseRef = useRef<Release>({ x: 120, t: 0 });
+  const draggingRef = useRef(false);
+  const dragXRef = useRef(0);
+  const ballRef = useRef({ cx: 0, cy: 0, r: 22 });
+  const eqXRef = useRef(0);
+  const showVecRef = useRef(true);
+  const paramsRef = useRef<Params>({ amplitude: 120, frequency: 0.8, mass: 1.0, springConstant: 25 });
 
   const [isRunning, setIsRunning] = useState(true);
-  const [isParamsOpen, setIsParamsOpen] = useState(true);
-  const [showVectors, setShowVectors] = useState(true);
-  const showVectorsRef = useRef(true);
-
-  const [params, setParams] = useState<OscillatorParams>({
-    amplitude: 120,
-    frequency: 0.8,
-    mass: 1.0,
-    springConstant: 25,
-    damping: 0,
-  });
-  const paramsRef = useRef(params);
+  const [showVec, setShowVec] = useState(true);
+  const [isOpen, setIsOpen] = useState(true);
+  const [params, setParams] = useState<Params>({ amplitude: 120, frequency: 0.8, mass: 1.0, springConstant: 25 });
+  const [cursor, setCursor] = useState<"default" | "grab" | "grabbing">("default");
   paramsRef.current = params;
 
-  const [cursor, setCursor] = useState<"default" | "grab" | "grabbing">("default");
-
-  function canvasPos(canvas: HTMLCanvasElement, clientX: number, clientY: number) {
-    const rect = canvas.getBoundingClientRect();
-    return { x: clientX - rect.left, y: clientY - rect.top };
+  function getElapsed(ts: number) {
+    if (startTRef.current === null) return pausedAtRef.current;
+    return pausedAtRef.current + (ts - startTRef.current) / 1000;
   }
 
-  function getElapsed(ts: number): number {
-    if (startTimeRef.current === null) return pausedAtRef.current;
-    return pausedAtRef.current + (ts - startTimeRef.current) / 1000;
-  }
-
-  // Main animation loop
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const canvas = canvasRef.current!;
+    const ctx = canvas.getContext("2d")!;
     const dpr = window.devicePixelRatio || 1;
-
-    // Debounce resize via rAF to prevent ResizeObserver loop errors
     let resizeRaf = 0;
+
     function resize() {
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const r = canvas.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) return;
+      canvas.width = r.width * dpr;
+      canvas.height = r.height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     resize();
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(resizeRaf);
-      resizeRaf = requestAnimationFrame(resize);
-    });
-    observer.observe(canvas);
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(resize); });
+    ro.observe(canvas);
 
-    function draw(ts: number) {
-      if (!canvas || !ctx) return;
-
+    function frame(ts: number) {
       try {
-        if (startTimeRef.current === null && isRunningRef.current) {
-          startTimeRef.current = ts;
-        }
-
+        if (startTRef.current === null && runningRef.current) startTRef.current = ts;
         const elapsed = getElapsed(ts);
-        const W = canvas.width / dpr;
-        const H = canvas.height / dpr;
+        const W = canvas.width / dpr, H = canvas.height / dpr;
+        if (W < 10 || H < 10) { rafRef.current = requestAnimationFrame(frame); return; }
 
-        if (W < 10 || H < 10) {
-          animFrameRef.current = requestAnimationFrame(draw);
-          return;
-        }
-
-        const { amplitude, frequency, damping } = paramsRef.current;
-        const omega0 = 2 * Math.PI * Math.max(frequency, 0.01);
-        const zeta = Math.max(0, damping);
+        const { amplitude, frequency } = paramsRef.current;
+        const omega = 2 * Math.PI * Math.max(frequency, 0.01);
         const rel = releaseRef.current;
+        let x: number, v: number, a: number;
 
-        let x: number;
-        let v: number;
-        let a: number;
-
-        if (isDraggingRef.current) {
-          x = dragXRef.current;
-          v = 0;
-          a = -omega0 * omega0 * x;
+        if (draggingRef.current) {
+          x = dragXRef.current; v = 0; a = -omega * omega * x;
         } else {
-          const dt = isRunningRef.current ? elapsed - rel.t : pausedAtRef.current - rel.t;
-          const state = dampedPosition(rel.x, rel.v, omega0, zeta, dt);
-          x = state.x;
-          v = state.v;
-          a = -omega0 * omega0 * x - 2 * zeta * omega0 * v;
+          const dt = runningRef.current ? elapsed - rel.t : pausedAtRef.current - rel.t;
+          x = rel.x * Math.cos(omega * dt);
+          v = -rel.x * omega * Math.sin(omega * dt);
+          a = -omega * omega * x;
         }
-
-        // Guard against NaN
         if (!isFinite(x)) x = 0;
         if (!isFinite(v)) v = 0;
         if (!isFinite(a)) a = 0;
 
         ctx.clearRect(0, 0, W, H);
-        const topSection = H * 0.62;
-        const graphSection = H - topSection;
-
-        drawOscillator(ctx, W, topSection, x, v, a, amplitude, omega0, elapsed);
-        drawGraph(ctx, W, topSection, graphSection, elapsed, amplitude, omega0, zeta, rel);
-      } catch (err) {
-        // Silently swallow canvas draw errors to keep the loop alive
-        console.warn("Draw error:", err);
-      }
-
-      animFrameRef.current = requestAnimationFrame(draw);
+        const top = H * 0.62, bot = H - top;
+        drawSim(ctx, W, top, x, v, a, amplitude, omega);
+        drawGraph(ctx, W, top, bot, elapsed, amplitude, omega, rel);
+      } catch (e) { console.warn(e); }
+      rafRef.current = requestAnimationFrame(frame);
     }
-
-    animFrameRef.current = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(animFrameRef.current);
-      cancelAnimationFrame(resizeRaf);
-      observer.disconnect();
-    };
+    rafRef.current = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(rafRef.current); cancelAnimationFrame(resizeRaf); ro.disconnect(); };
   }, []);
 
-  // Mouse / touch interactions
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    function hitTest(clientX: number, clientY: number) {
-      const { x, y } = canvasPos(canvas!, clientX, clientY);
-      const { cx, cy, r } = ballCenterRef.current;
-      return Math.hypot(x - cx, y - cy) <= r + 6;
+    const canvas = canvasRef.current!;
+    function pos(cx: number, cy: number) {
+      const r = canvas.getBoundingClientRect();
+      return { x: cx - r.left, y: cy - r.top };
     }
-
-    function startDrag(clientX: number) {
-      isDraggingRef.current = true;
-      setCursor("grabbing");
-      const { x } = canvasPos(canvas!, clientX, 0);
-      const { amplitude } = paramsRef.current;
-      dragXRef.current = Math.max(-amplitude, Math.min(amplitude, x - equilibriumXRef.current));
+    function hit(cx: number, cy: number) {
+      const { x, y } = pos(cx, cy);
+      const { cx: bx, cy: by, r } = ballRef.current;
+      return Math.hypot(x - bx, y - by) <= r + 6;
     }
-
-    function moveDrag(clientX: number) {
-      if (!isDraggingRef.current) return;
-      const { x } = canvasPos(canvas!, clientX, 0);
-      const { amplitude } = paramsRef.current;
-      dragXRef.current = Math.max(-amplitude, Math.min(amplitude, x - equilibriumXRef.current));
-    }
-
-    function endDrag() {
-      if (!isDraggingRef.current) return;
-      isDraggingRef.current = false;
-      setCursor("default");
+    function getElapsedNow() {
       const now = performance.now();
-      const elapsed =
-        startTimeRef.current !== null
-          ? pausedAtRef.current + (now - startTimeRef.current) / 1000
-          : pausedAtRef.current;
-      releaseRef.current = { x: dragXRef.current, v: 0, t: elapsed };
+      return startTRef.current !== null ? pausedAtRef.current + (now - startTRef.current) / 1000 : pausedAtRef.current;
     }
-
-    function onMouseDown(e: MouseEvent) {
-      if (!hitTest(e.clientX, e.clientY)) return;
-      e.preventDefault();
-      startDrag(e.clientX);
+    function startDrag(cx: number) {
+      draggingRef.current = true; setCursor("grabbing");
+      const { x } = pos(cx, 0);
+      dragXRef.current = Math.max(-paramsRef.current.amplitude, Math.min(paramsRef.current.amplitude, x - eqXRef.current));
     }
-    function onMouseMove(e: MouseEvent) {
-      if (isDraggingRef.current) {
-        moveDrag(e.clientX);
-      } else {
-        setCursor(hitTest(e.clientX, e.clientY) ? "grab" : "default");
-      }
+    function moveDrag(cx: number) {
+      if (!draggingRef.current) return;
+      const { x } = pos(cx, 0);
+      dragXRef.current = Math.max(-paramsRef.current.amplitude, Math.min(paramsRef.current.amplitude, x - eqXRef.current));
     }
-    function onMouseUp() { endDrag(); }
-    function onTouchStart(e: TouchEvent) {
-      if (!hitTest(e.touches[0].clientX, e.touches[0].clientY)) return;
-      e.preventDefault();
-      startDrag(e.touches[0].clientX);
+    function endDrag() {
+      if (!draggingRef.current) return;
+      draggingRef.current = false; setCursor("default");
+      releaseRef.current = { x: dragXRef.current, t: getElapsedNow() };
     }
-    function onTouchMove(e: TouchEvent) {
-      if (!isDraggingRef.current) return;
-      e.preventDefault();
-      moveDrag(e.touches[0].clientX);
-    }
-    function onTouchEnd() { endDrag(); }
-
-    canvas.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    canvas.addEventListener("touchstart", onTouchStart, { passive: false });
-    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
-    canvas.addEventListener("touchend", onTouchEnd);
+    const onMD = (e: MouseEvent) => { if (hit(e.clientX, e.clientY)) { e.preventDefault(); startDrag(e.clientX); } };
+    const onMM = (e: MouseEvent) => { if (draggingRef.current) moveDrag(e.clientX); else setCursor(hit(e.clientX, e.clientY) ? "grab" : "default"); };
+    const onMU = () => endDrag();
+    const onTS = (e: TouchEvent) => { if (hit(e.touches[0].clientX, e.touches[0].clientY)) { e.preventDefault(); startDrag(e.touches[0].clientX); } };
+    const onTM = (e: TouchEvent) => { if (!draggingRef.current) return; e.preventDefault(); moveDrag(e.touches[0].clientX); };
+    const onTE = () => endDrag();
+    canvas.addEventListener("mousedown", onMD);
+    window.addEventListener("mousemove", onMM);
+    window.addEventListener("mouseup", onMU);
+    canvas.addEventListener("touchstart", onTS, { passive: false });
+    canvas.addEventListener("touchmove", onTM, { passive: false });
+    canvas.addEventListener("touchend", onTE);
     return () => {
-      canvas.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      canvas.removeEventListener("touchstart", onTouchStart);
-      canvas.removeEventListener("touchmove", onTouchMove);
-      canvas.removeEventListener("touchend", onTouchEnd);
+      canvas.removeEventListener("mousedown", onMD);
+      window.removeEventListener("mousemove", onMM);
+      window.removeEventListener("mouseup", onMU);
+      canvas.removeEventListener("touchstart", onTS);
+      canvas.removeEventListener("touchmove", onTM);
+      canvas.removeEventListener("touchend", onTE);
     };
   }, []);
 
-  function togglePlayPause() {
-    if (isRunningRef.current) {
-      isRunningRef.current = false;
-      setIsRunning(false);
-      if (startTimeRef.current !== null) {
-        pausedAtRef.current += (performance.now() - startTimeRef.current) / 1000;
-      }
-      startTimeRef.current = null;
-    } else {
-      isRunningRef.current = true;
-      setIsRunning(true);
-      startTimeRef.current = null;
-    }
-  }
-
-  function drawArrow(
-    ctx: CanvasRenderingContext2D,
-    fromX: number,
-    y: number,
-    length: number,
-    color: string,
-    label: string
-  ) {
-    if (Math.abs(length) < 2) return;
-    const dir = length > 0 ? 1 : -1;
-    const absLen = Math.abs(length);
-    const toX = fromX + length;
-
+  function drawArrow(ctx: CanvasRenderingContext2D, fx: number, y: number, len: number, color: string, label: string) {
+    if (Math.abs(len) < 2) return;
+    const dir = len > 0 ? 1 : -1, abs = Math.abs(len), tx = fx + len;
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(fromX, y);
-    ctx.lineTo(toX, y);
-    ctx.stroke();
-
-    // Arrowhead
-    const headLen = Math.min(8, absLen * 0.4);
-    ctx.beginPath();
-    ctx.moveTo(toX, y);
-    ctx.lineTo(toX - dir * headLen, y - 5);
-    ctx.lineTo(toX - dir * headLen, y + 5);
-    ctx.closePath();
-    ctx.fill();
-
-    // Label
-    ctx.font = "bold 10px 'Inter', sans-serif";
-    ctx.textAlign = dir > 0 ? "left" : "right";
-    ctx.fillText(label, toX + dir * 4, y - 6);
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(fx, y); ctx.lineTo(tx, y); ctx.stroke();
+    const hl = Math.min(8, abs * 0.4);
+    ctx.beginPath(); ctx.moveTo(tx, y); ctx.lineTo(tx - dir * hl, y - 5); ctx.lineTo(tx - dir * hl, y + 5); ctx.closePath(); ctx.fill();
+    ctx.font = "bold 10px 'Inter',sans-serif"; ctx.textAlign = dir > 0 ? "left" : "right";
+    ctx.fillText(label, tx + dir * 4, y - 6);
     ctx.restore();
   }
 
-  function drawOscillator(
-    ctx: CanvasRenderingContext2D,
-    W: number,
-    H: number,
-    x: number,
-    v: number,
-    a: number,
-    amplitude: number,
-    omega: number,
-    _elapsed: number
-  ) {
-    const centerX = W / 2;
-    const wallX = centerX - amplitude - 60;
-    const equilibriumX = centerX;
-    const massX = equilibriumX + x;
-    const springY = H * 0.42;
-    const massRadius = 22;
+  function drawSim(ctx: CanvasRenderingContext2D, W: number, H: number, x: number, v: number, a: number, amplitude: number, omega: number) {
+    const cx = W / 2, wallX = cx - amplitude - 60, eqX = cx, massX = eqX + x, springY = H * 0.42, r = 22;
+    eqXRef.current = eqX;
+    ballRef.current = { cx: massX, cy: springY, r };
 
-    equilibriumXRef.current = equilibriumX;
-    ballCenterRef.current = { cx: massX, cy: springY, r: massRadius };
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
 
-    // Background
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, W, H);
-
-    // Equilibrium dashed line
-    ctx.save();
-    ctx.strokeStyle = "#bbbbbb";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 8]);
-    ctx.beginPath();
-    ctx.moveTo(equilibriumX, springY - 80);
-    ctx.lineTo(equilibriumX, springY + 80);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
+    // Equilibrium line
+    ctx.save(); ctx.strokeStyle = "#d1d5db"; ctx.lineWidth = 1; ctx.setLineDash([4, 8]);
+    ctx.beginPath(); ctx.moveTo(eqX, springY - 80); ctx.lineTo(eqX, springY + 80); ctx.stroke();
+    ctx.setLineDash([]); ctx.restore();
 
     // Wall
     ctx.save();
-    ctx.fillStyle = "#d1d5db";
-    ctx.strokeStyle = "#374151";
-    ctx.lineWidth = 2;
-    ctx.fillRect(wallX - 24, springY - 60, 24, 120);
-    ctx.strokeRect(wallX - 24, springY - 60, 24, 120);
-    ctx.strokeStyle = "#9ca3af";
-    ctx.lineWidth = 1;
-    const brickH = 120 / 6;
+    ctx.fillStyle = "#d1d5db"; ctx.strokeStyle = "#374151"; ctx.lineWidth = 2;
+    ctx.fillRect(wallX - 24, springY - 60, 24, 120); ctx.strokeRect(wallX - 24, springY - 60, 24, 120);
+    ctx.strokeStyle = "#9ca3af"; ctx.lineWidth = 1;
     for (let i = 0; i < 6; i++) {
-      ctx.beginPath();
-      ctx.moveTo(wallX - 24, springY - 60 + i * brickH);
-      ctx.lineTo(wallX, springY - 60 + i * brickH);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(wallX - 24, springY - 60 + i * 20); ctx.lineTo(wallX, springY - 60 + i * 20); ctx.stroke();
     }
     ctx.restore();
 
     // Spring
     ctx.save();
-    const springStartX = wallX;
-    const springEndX = massX - massRadius;
-    const springLen = springEndX - springStartX;
-    const coils = 10;
-    const coilSpacing = springLen / (coils * 2 + 2);
-    if (coilSpacing > 0) {
-      const coilAmp = Math.min(10, coilSpacing * 0.8);
-      ctx.strokeStyle = "#374151";
-      ctx.lineWidth = 2;
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(springStartX, springY);
-      ctx.lineTo(springStartX + coilSpacing, springY);
+    const sX = wallX, eX = massX - r, sLen = eX - sX, coils = 10, sp = sLen / (coils * 2 + 2);
+    if (sp > 0) {
+      const ca = Math.min(10, sp * 0.8);
+      ctx.strokeStyle = "#374151"; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(sX, springY); ctx.lineTo(sX + sp, springY);
       for (let i = 0; i < coils; i++) {
-        const x0 = springStartX + coilSpacing + i * 2 * coilSpacing;
-        ctx.lineTo(x0 + coilSpacing * 0.5, springY - coilAmp);
-        ctx.lineTo(x0 + coilSpacing, springY + coilAmp);
-        ctx.lineTo(x0 + coilSpacing * 1.5, springY - coilAmp);
-        ctx.lineTo(x0 + 2 * coilSpacing, springY);
+        const x0 = sX + sp + i * 2 * sp;
+        ctx.lineTo(x0 + sp * 0.5, springY - ca); ctx.lineTo(x0 + sp, springY + ca);
+        ctx.lineTo(x0 + sp * 1.5, springY - ca); ctx.lineTo(x0 + 2 * sp, springY);
       }
-      ctx.lineTo(springEndX, springY);
-      ctx.stroke();
+      ctx.lineTo(eX, springY); ctx.stroke();
     } else {
-      // Draw compressed spring as a flat line
-      ctx.strokeStyle = "#374151";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(springStartX, springY);
-      ctx.lineTo(Math.max(springStartX, springEndX), springY);
-      ctx.stroke();
+      ctx.strokeStyle = "#374151"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(sX, springY); ctx.lineTo(Math.max(sX, eX), springY); ctx.stroke();
     }
     ctx.restore();
 
-    // Ball drag ring
-    if (isDraggingRef.current) {
-      ctx.save();
-      ctx.strokeStyle = "#7f1d1d";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(massX, springY, massRadius + 5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+    // Drag ring
+    if (draggingRef.current) {
+      ctx.save(); ctx.strokeStyle = "#7f1d1d"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(massX, springY, r + 5, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
     }
 
     // Ball
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(massX, springY, massRadius, 0, Math.PI * 2);
-    ctx.fillStyle = "#dc2626";
-    ctx.fill();
-    ctx.strokeStyle = "#991b1b";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-
-    // Highlight
-    ctx.save();
+    ctx.beginPath(); ctx.arc(massX, springY, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#dc2626"; ctx.fill(); ctx.strokeStyle = "#991b1b"; ctx.lineWidth = 2; ctx.stroke();
     ctx.fillStyle = "rgba(255,255,255,0.25)";
-    ctx.beginPath();
-    ctx.ellipse(massX - 6, springY - 8, 8, 5, -Math.PI / 4, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.ellipse(massX - 6, springY - 8, 8, 5, -Math.PI / 4, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
 
-    // Velocity + acceleration arrows below ball
-    if (showVectorsRef.current) {
-      const maxOscAmp = Math.abs(releaseRef.current.x) || amplitude;
-      const maxV = maxOscAmp * omega;
-      const maxA = maxOscAmp * omega * omega;
-      const maxArrowLen = Math.min(amplitude * 0.85, 120);
-
-      const velRow = springY + massRadius + 22;
-      const accRow = springY + massRadius + 48;
-
-      // Velocity arrow (green)
-      const velLen = maxV > 0 ? (v / maxV) * maxArrowLen : 0;
-      drawArrow(ctx, massX, velRow, velLen, "#16a34a", "v");
-
-      // Acceleration arrow (red)
-      const accLen = maxA > 0 ? (a / maxA) * maxArrowLen : 0;
-      drawArrow(ctx, massX, accRow, accLen, "#dc2626", "a");
+    // Vectors
+    if (showVecRef.current) {
+      const maxAmp = Math.abs(releaseRef.current.x) || amplitude;
+      const maxV = maxAmp * omega, maxA = maxAmp * omega * omega, maxLen = Math.min(amplitude * 0.85, 120);
+      drawArrow(ctx, massX, springY + r + 22, maxV > 0 ? (v / maxV) * maxLen : 0, "#16a34a", "v");
+      drawArrow(ctx, massX, springY + r + 46, maxA > 0 ? (a / maxA) * maxLen : 0, "#dc2626", "a");
     }
 
-    // Equilibrium label
-    ctx.save();
-    ctx.fillStyle = "#9ca3af";
-    ctx.font = "10px 'Inter', sans-serif";
-    ctx.textAlign = "center";
-    const labelY = showVectorsRef.current
-      ? springY + massRadius + 72
-      : springY + massRadius + 28;
-    ctx.fillText("equilibrium", equilibriumX, labelY);
-    ctx.restore();
-
-    // Track tick marks
-    const trackY = showVectorsRef.current
-      ? springY + massRadius + 62
-      : springY + massRadius + 18;
-    ctx.save();
-    ctx.strokeStyle = "#d1d5db";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 4]);
-    ctx.beginPath();
-    ctx.moveTo(equilibriumX - amplitude, trackY);
-    ctx.lineTo(equilibriumX + amplitude, trackY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.strokeStyle = "#9ca3af";
-    [-amplitude, 0, amplitude].forEach((pos) => {
-      ctx.beginPath();
-      ctx.moveTo(equilibriumX + pos, trackY - 4);
-      ctx.lineTo(equilibriumX + pos, trackY + 4);
-      ctx.stroke();
+    // Equilibrium label + track
+    const vecOff = showVecRef.current ? 72 : 28;
+    ctx.save(); ctx.fillStyle = "#9ca3af"; ctx.font = "10px 'Inter',sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("equilibrium", eqX, springY + r + vecOff); ctx.restore();
+    const trackY = springY + r + (showVecRef.current ? 62 : 18);
+    ctx.save(); ctx.strokeStyle = "#d1d5db"; ctx.lineWidth = 1; ctx.setLineDash([2, 4]);
+    ctx.beginPath(); ctx.moveTo(eqX - amplitude, trackY); ctx.lineTo(eqX + amplitude, trackY); ctx.stroke();
+    ctx.setLineDash([]); ctx.strokeStyle = "#9ca3af";
+    [-amplitude, 0, amplitude].forEach(p => {
+      ctx.beginPath(); ctx.moveTo(eqX + p, trackY - 4); ctx.lineTo(eqX + p, trackY + 4); ctx.stroke();
     });
     ctx.restore();
 
-    // Drag hint
-    if (!isDraggingRef.current) {
-      ctx.save();
-      ctx.fillStyle = "rgba(107,114,128,0.5)";
-      ctx.font = "10px 'Inter', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("drag to reposition", massX, springY - massRadius - 10);
-      ctx.restore();
+    if (!draggingRef.current) {
+      ctx.save(); ctx.fillStyle = "rgba(107,114,128,0.5)"; ctx.font = "10px 'Inter',sans-serif";
+      ctx.textAlign = "center"; ctx.fillText("drag to reposition", massX, springY - r - 10); ctx.restore();
     }
   }
 
-  function drawGraph(
-    ctx: CanvasRenderingContext2D,
-    W: number,
-    offsetY: number,
-    H: number,
-    elapsed: number,
-    amplitude: number,
-    omega: number,
-    rel: ReleaseState
-  ) {
-    const padL = 55;
-    const padR = 20;
-    const padT = 20;
-    const padB = 30;
-    const gW = W - padL - padR;
-    const gH = H - padT - padB;
-    const gX = padL;
-    const gY = offsetY + padT;
-
-    ctx.fillStyle = "#f9fafb";
-    ctx.fillRect(0, offsetY, W, H);
-
-    // Grid
-    ctx.save();
-    ctx.strokeStyle = "#e5e7eb";
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) {
-      const gy = gY + (i / 4) * gH;
-      ctx.beginPath(); ctx.moveTo(gX, gy); ctx.lineTo(gX + gW, gy); ctx.stroke();
-    }
-    for (let i = 0; i <= 8; i++) {
-      const gx = gX + (i / 8) * gW;
-      ctx.beginPath(); ctx.moveTo(gx, gY); ctx.lineTo(gx, gY + gH); ctx.stroke();
-    }
+  function drawGraph(ctx: CanvasRenderingContext2D, W: number, oY: number, H: number, elapsed: number, amplitude: number, omega: number, rel: Release) {
+    const pL = 52, pR = 18, pT = 18, pB = 28;
+    const gW = W - pL - pR, gH = H - pT - pB, gX = pL, gY = oY + pT;
+    ctx.fillStyle = "#f9fafb"; ctx.fillRect(0, oY, W, H);
+    ctx.save(); ctx.strokeStyle = "#e5e7eb"; ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) { const y = gY + (i / 4) * gH; ctx.beginPath(); ctx.moveTo(gX, y); ctx.lineTo(gX + gW, y); ctx.stroke(); }
+    for (let i = 0; i <= 8; i++) { const x = gX + (i / 8) * gW; ctx.beginPath(); ctx.moveTo(x, gY); ctx.lineTo(x, gY + gH); ctx.stroke(); }
     ctx.restore();
+    ctx.save(); ctx.strokeStyle = "#374151"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(gX, gY); ctx.lineTo(gX, gY + gH); ctx.lineTo(gX + gW, gY + gH); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.strokeStyle = "#9ca3af"; ctx.lineWidth = 1; ctx.setLineDash([4, 6]);
+    ctx.beginPath(); ctx.moveTo(gX, gY + gH / 2); ctx.lineTo(gX + gW, gY + gH / 2); ctx.stroke(); ctx.setLineDash([]); ctx.restore();
 
-    // Axes
-    ctx.save();
-    ctx.strokeStyle = "#374151";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(gX, gY); ctx.lineTo(gX, gY + gH); ctx.lineTo(gX + gW, gY + gH);
-    ctx.stroke();
-    ctx.restore();
-
-    // Zero line
-    ctx.save();
-    ctx.strokeStyle = "#9ca3af";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 6]);
-    ctx.beginPath();
-    ctx.moveTo(gX, gY + gH / 2); ctx.lineTo(gX + gW, gY + gH / 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    // Position curve — uses current omega and release state so it always reflects param changes
-    ctx.save();
-    const points = 400;
-    const timeWindow = 5;
-    const startT = elapsed - timeWindow;
+    const tw = 5, startT = elapsed - tw;
     const dispAmp = Math.max(Math.abs(rel.x), amplitude, 1);
-
-    ctx.strokeStyle = "#111827";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    let penDown = false;
-
-    for (let i = 0; i <= points; i++) {
-      const t = startT + (i / points) * timeWindow;
+    ctx.save(); ctx.strokeStyle = "#111827"; ctx.lineWidth = 2; ctx.beginPath();
+    let down = false;
+    for (let i = 0; i <= 400; i++) {
+      const t = startT + (i / 400) * tw;
       if (t < 0) continue;
       const dt = t - rel.t;
       const px = dt >= 0 ? rel.x * Math.cos(omega * dt) : 0;
-      const nx = gX + (i / points) * gW;
-      const ny = gY + gH / 2 - (px / dispAmp) * (gH / 2 - 5);
-      if (!penDown) { ctx.moveTo(nx, ny); penDown = true; }
-      else ctx.lineTo(nx, ny);
+      const nx = gX + (i / 400) * gW, ny = gY + gH / 2 - (px / dispAmp) * (gH / 2 - 4);
+      if (!down) { ctx.moveTo(nx, ny); down = true; } else ctx.lineTo(nx, ny);
     }
-    ctx.stroke();
-    ctx.restore();
+    ctx.stroke(); ctx.restore();
 
-    // Current position dot (red, same as ball)
     const curDt = elapsed - rel.t;
-    const curPx = isDraggingRef.current
-      ? dragXRef.current
-      : rel.x * Math.cos(omega * curDt);
-    const curY = gY + gH / 2 - (curPx / dispAmp) * (gH / 2 - 5);
-    ctx.save();
-    ctx.fillStyle = "#dc2626";
-    ctx.beginPath();
-    ctx.arc(gX + gW, curY, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    const curPx = draggingRef.current ? dragXRef.current : rel.x * Math.cos(omega * curDt);
+    const curY = gY + gH / 2 - (curPx / dispAmp) * (gH / 2 - 4);
+    ctx.save(); ctx.fillStyle = "#dc2626"; ctx.beginPath(); ctx.arc(gX + gW, curY, 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
 
-    // Axis labels
-    ctx.save();
-    ctx.fillStyle = "#374151";
-    ctx.font = "11px 'Inter', sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText("+A", gX - 6, gY + 9);
-    ctx.fillText("0", gX - 6, gY + gH / 2 + 4);
-    ctx.fillText("-A", gX - 6, gY + gH - 2);
-
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#6b7280";
-    ctx.fillText("x(t) = A·cos(ωt)", gX + gW / 2, offsetY + H - 4);
-
-    ctx.fillStyle = "#9ca3af";
-    ctx.font = "10px 'Inter', sans-serif";
+    ctx.save(); ctx.fillStyle = "#374151"; ctx.font = "11px 'Inter',sans-serif"; ctx.textAlign = "right";
+    ctx.fillText("+A", gX - 5, gY + 9); ctx.fillText("0", gX - 5, gY + gH / 2 + 4); ctx.fillText("-A", gX - 5, gY + gH - 2);
+    ctx.textAlign = "center"; ctx.fillStyle = "#6b7280"; ctx.fillText("x(t) = A·cos(ωt)", gX + gW / 2, oY + H - 4);
+    ctx.fillStyle = "#9ca3af"; ctx.font = "10px 'Inter',sans-serif";
     for (let i = 0; i <= 5; i++) {
-      const t = elapsed - timeWindow + (i / 5) * timeWindow;
+      const t = elapsed - tw + (i / 5) * tw;
       if (t < 0) continue;
       ctx.fillText(`${t.toFixed(1)}s`, gX + (i / 5) * gW, gY + gH + 16);
     }
     ctx.restore();
   }
 
-  const omega = 2 * Math.PI * params.frequency;
-  const period = 1 / params.frequency;
-  const currentAmp = Math.abs(releaseRef.current.x);
-  const energy = 0.5 * params.springConstant * currentAmp * currentAmp;
+  function togglePlay() {
+    if (runningRef.current) {
+      runningRef.current = false; setIsRunning(false);
+      if (startTRef.current !== null) pausedAtRef.current += (performance.now() - startTRef.current) / 1000;
+      startTRef.current = null;
+    } else { runningRef.current = true; setIsRunning(true); startTRef.current = null; }
+  }
 
   function updateAmplitude(a: number) {
     setParams(p => ({ ...p, amplitude: a }));
     const now = performance.now();
-    const elapsed =
-      startTimeRef.current !== null
-        ? pausedAtRef.current + (now - startTimeRef.current) / 1000
-        : pausedAtRef.current;
-    releaseRef.current = { x: a, t: elapsed };
+    const el = startTRef.current !== null ? pausedAtRef.current + (now - startTRef.current) / 1000 : pausedAtRef.current;
+    releaseRef.current = { x: a, t: el };
   }
 
+  const omega = 2 * Math.PI * params.frequency;
+  const period = 1 / params.frequency;
+  const energy = 0.5 * params.springConstant * Math.abs(releaseRef.current.x) ** 2;
+
   return (
-    <div className="min-h-screen bg-white text-gray-900 flex flex-col">
-      {/* Header */}
-      <header className="border-b border-gray-200 px-5 py-3 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center shrink-0">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M1 8 C3 4, 5 4, 8 8 S13 12, 15 8" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
-            </svg>
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-gray-900 leading-tight">Physics Simulations</h1>
-            <p className="text-xs text-gray-500">Simple Harmonic Oscillator</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Vector toggle */}
-          <button
-            onClick={() => {
-              showVectorsRef.current = !showVectorsRef.current;
-              setShowVectors(v => !v);
-            }}
-            title={showVectors ? "Hide velocity & acceleration vectors" : "Show velocity & acceleration vectors"}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              showVectors
-                ? "bg-white border-gray-300 text-gray-700 hover:bg-gray-50"
-                : "bg-gray-100 border-gray-200 text-gray-400"
-            }`}
-          >
-            <span className="w-2 h-2 rounded-full bg-green-600 inline-block"/>
-            <span className="w-2 h-2 rounded-full bg-red-600 inline-block"/>
-            {showVectors ? "Vectors on" : "Vectors off"}
-          </button>
-
-          {/* Play/Pause */}
-          <button
-            onClick={togglePlayPause}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg font-medium text-sm transition-colors border ${
-              isRunning
-                ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
-                : "bg-gray-900 text-white border-gray-900 hover:bg-gray-700"
-            }`}
-          >
-            {isRunning ? (
-              <>
-                <svg width="12" height="12" viewBox="0 0 14 14" fill="currentColor">
-                  <rect x="2" y="1" width="4" height="12" rx="1"/>
-                  <rect x="8" y="1" width="4" height="12" rx="1"/>
-                </svg>
-                Pause
-              </>
-            ) : (
-              <>
-                <svg width="12" height="12" viewBox="0 0 14 14" fill="currentColor">
-                  <polygon points="2,1 13,7 2,13"/>
-                </svg>
-                Resume
-              </>
-            )}
-          </button>
-        </div>
-      </header>
+    <div className="h-full flex flex-col bg-white text-gray-900">
+      <div className="border-b border-gray-200 px-4 py-2 flex items-center justify-end gap-2 shrink-0">
+        <button onClick={() => { showVecRef.current = !showVecRef.current; setShowVec(v => !v); }}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${showVec ? "bg-white border-gray-300 text-gray-700 hover:bg-gray-50" : "bg-gray-100 border-gray-200 text-gray-400"}`}>
+          <span className="w-2 h-2 rounded-full bg-green-600 inline-block"/><span className="w-2 h-2 rounded-full bg-red-600 inline-block"/>
+          {showVec ? "Vectors on" : "Vectors off"}
+        </button>
+        <button onClick={togglePlay}
+          className={`flex items-center gap-2 px-4 py-1.5 rounded-lg font-medium text-sm border transition-colors ${isRunning ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50" : "bg-gray-900 text-white border-gray-900 hover:bg-gray-700"}`}>
+          {isRunning
+            ? <><svg width="10" height="10" viewBox="0 0 14 14" fill="currentColor"><rect x="2" y="1" width="4" height="12" rx="1"/><rect x="8" y="1" width="4" height="12" rx="1"/></svg>Pause</>
+            : <><svg width="10" height="10" viewBox="0 0 14 14" fill="currentColor"><polygon points="2,1 13,7 2,13"/></svg>Resume</>}
+        </button>
+      </div>
 
       <div className="flex flex-1 overflow-hidden">
-        {/* Canvas area */}
-        <main className="flex-1 flex flex-col p-4 gap-0 min-w-0 overflow-hidden">
-          <div
-            className="relative flex-1 rounded-xl overflow-hidden border border-gray-200 bg-white"
-            style={{ minHeight: 320 }}
-          >
-            <canvas
-              ref={canvasRef}
-              className="w-full h-full"
-              style={{ display: "block", cursor }}
-            />
+        <main className="flex-1 p-3 min-w-0 overflow-hidden">
+          <div className="h-full rounded-xl border border-gray-200 overflow-hidden">
+            <canvas ref={canvasRef} className="w-full h-full block" style={{ cursor }}/>
           </div>
         </main>
 
-        {/* Collapsible sidebar */}
-        <div className={`flex flex-col border-l border-gray-200 bg-gray-50 transition-all duration-200 ${isParamsOpen ? "w-72" : "w-10"}`}>
-          {/* Collapse toggle */}
-          <button
-            onClick={() => setIsParamsOpen(o => !o)}
-            className="flex items-center justify-center h-10 border-b border-gray-200 text-gray-500 hover:bg-gray-100 shrink-0 transition-colors"
-            title={isParamsOpen ? "Collapse panel" : "Expand panel"}
-          >
-            <svg
-              width="16" height="16" viewBox="0 0 16 16" fill="none"
-              className={`transition-transform duration-200 ${isParamsOpen ? "" : "rotate-180"}`}
-            >
+        <aside className={`flex flex-col border-l border-gray-200 bg-gray-50 transition-all duration-200 shrink-0 ${isOpen ? "w-68" : "w-10"}`} style={{ width: isOpen ? 272 : 40 }}>
+          <button onClick={() => setIsOpen(o => !o)}
+            className="h-10 flex items-center justify-center border-b border-gray-200 text-gray-500 hover:bg-gray-100 transition-colors shrink-0">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" className={`transition-transform duration-200 ${isOpen ? "" : "rotate-180"}`}>
               <path d="M10 4L6 8L10 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-
-          {isParamsOpen && (
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-5">
-              {/* Parameters */}
-              <div>
-                <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Parameters</h2>
+          {isOpen && (
+            <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              <section>
+                <h2 className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-3">Parameters</h2>
                 <div className="space-y-4">
-                  <Slider
-                    label="Amplitude (A)"
-                    value={params.amplitude}
-                    min={10} max={300} step={1}
-                    display={`${params.amplitude} px`}
-                    onChange={updateAmplitude}
-                  />
-                  <Slider
-                    label="Frequency (f)"
-                    value={params.frequency}
-                    min={0.05} max={6} step={0.05}
-                    display={`${params.frequency.toFixed(2)} Hz`}
-                    onChange={f => setParams(p => ({ ...p, frequency: f }))}
-                  />
-                  <Slider
-                    label="Spring Constant (k)"
-                    value={params.springConstant}
-                    min={1} max={500} step={1}
-                    display={`${params.springConstant} N/m`}
-                    onChange={k => setParams(p => ({ ...p, springConstant: k }))}
-                  />
-                  <Slider
-                    label="Mass (m)"
-                    value={params.mass}
-                    min={0.1} max={50} step={0.1}
-                    display={`${params.mass.toFixed(1)} kg`}
-                    onChange={m => setParams(p => ({ ...p, mass: m }))}
-                  />
+                  <Slider label="Amplitude (A)" value={params.amplitude} min={10} max={300} step={1} display={`${params.amplitude} px`} onChange={updateAmplitude}/>
+                  <Slider label="Frequency (f)" value={params.frequency} min={0.05} max={6} step={0.05} display={`${params.frequency.toFixed(2)} Hz`} onChange={f => setParams(p => ({ ...p, frequency: f }))}/>
+                  <Slider label="Spring constant (k)" value={params.springConstant} min={1} max={500} step={1} display={`${params.springConstant} N/m`} onChange={k => setParams(p => ({ ...p, springConstant: k }))}/>
+                  <Slider label="Mass (m)" value={params.mass} min={0.1} max={50} step={0.1} display={`${params.mass.toFixed(1)} kg`} onChange={m => setParams(p => ({ ...p, mass: m }))}/>
                 </div>
-              </div>
-
-              {/* Derived values */}
-              <div className="border-t border-gray-200 pt-4">
-                <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Derived</h2>
-                <div className="space-y-2.5">
-                  {[
-                    { label: "ω (angular freq)", value: `${omega.toFixed(3)} rad/s` },
-                    { label: "T (period)", value: `${period.toFixed(3)} s` },
-                    { label: "E (total energy)", value: `${energy.toFixed(1)} J` },
-                    { label: "Equation", value: "x = A·cos(ωt)" },
-                  ].map(({ label, value }) => (
-                    <div key={label} className="flex justify-between items-start gap-2">
-                      <span className="text-xs text-gray-500 leading-tight">{label}</span>
-                      <span className="text-xs font-mono text-gray-900 text-right shrink-0">{value}</span>
+              </section>
+              <section className="border-t border-gray-200 pt-4">
+                <h2 className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-3">Derived</h2>
+                <div className="space-y-2">
+                  {[["ω", `${omega.toFixed(3)} rad/s`], ["T (period)", `${period.toFixed(3)} s`], ["E (energy)", `${energy.toFixed(1)} J`], ["Equation", "x = A·cos(ωt)"]].map(([l, v]) => (
+                    <div key={l} className="flex justify-between gap-2">
+                      <span className="text-xs text-gray-500">{l}</span>
+                      <span className="text-xs font-mono text-gray-900 text-right shrink-0">{v}</span>
                     </div>
                   ))}
                 </div>
-              </div>
-
-              {/* Vector legend */}
-              {showVectors && (
-                <div className="border-t border-gray-200 pt-4">
-                  <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Vector Legend</h2>
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-0.5 bg-green-600"/>
-                      <span className="text-xs text-gray-600">Velocity (v)</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-0.5 bg-red-600"/>
-                      <span className="text-xs text-gray-600">Acceleration (a)</span>
-                    </div>
-                    <p className="text-xs text-gray-400 mt-1 leading-relaxed">
-                      Arrow length ∝ magnitude. At max displacement: v=0, a=max. At equilibrium: v=max, a=0.
-                    </p>
+              </section>
+              {showVec && (
+                <section className="border-t border-gray-200 pt-4">
+                  <h2 className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-2">Vectors</h2>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2"><div className="w-6 h-0.5 bg-green-600"/><span className="text-xs text-gray-600">Velocity (v)</span></div>
+                    <div className="flex items-center gap-2"><div className="w-6 h-0.5 bg-red-600"/><span className="text-xs text-gray-600">Acceleration (a)</span></div>
+                    <p className="text-[10px] text-gray-400 mt-1 leading-relaxed">At max displacement: v=0, a=max. At equilibrium: v=max, a=0.</p>
                   </div>
-                </div>
+                </section>
               )}
-
-              <div className="border-t border-gray-200 pt-4">
-                <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">About</h2>
-                <p className="text-xs text-gray-400 leading-relaxed">
-                  Mass on a frictionless surface with a spring. Perfectly elastic — energy is conserved indefinitely.
-                  Restoring force: <span className="font-mono text-gray-700">F = -kx</span>.
-                </p>
-              </div>
             </div>
           )}
-        </div>
+        </aside>
       </div>
     </div>
   );
 }
 
-function Slider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  display,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  display: string;
-  onChange: (v: number) => void;
-}) {
+function Slider({ label, value, min, max, step, display, onChange }: { label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void }) {
   return (
     <div>
       <div className="flex justify-between mb-1">
         <label className="text-xs text-gray-600">{label}</label>
         <span className="text-xs font-mono text-gray-900">{display}</span>
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={e => onChange(Number(e.target.value))}
-        className="w-full accent-gray-900"
-      />
-      <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
-        <span>{min}</span>
-        <span>{max}</span>
-      </div>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} className="w-full accent-gray-900"/>
+      <div className="flex justify-between text-[10px] text-gray-400 mt-0.5"><span>{min}</span><span>{max}</span></div>
     </div>
   );
 }
