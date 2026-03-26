@@ -373,10 +373,7 @@ export default function SimpleHarmonicOscillator() {
 function Slider({ label, value, min, max, step, display, onChange }: { label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void }) {
   return (
     <div>
-      <div className="flex justify-between mb-1">
-        <label className="text-xs text-gray-600">{label}</label>
-        <span className="text-xs font-mono text-gray-900">{display}</span>
-      </div>
+      <div className="flex justify-between mb-1"><label className="text-xs text-gray-600">{label}</label><span className="text-xs font-mono text-gray-900">{display}</span></div>
       <input type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} className="w-full accent-gray-900"/>
       <div className="flex justify-between text-[10px] text-gray-400 mt-0.5"><span>{min}</span><span>{max}</span></div>
     </div>
